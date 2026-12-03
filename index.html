@@ -78,7 +78,8 @@
       X,
       Link as LinkIcon,
       Printer,
-      ShieldCheck
+      ShieldCheck,
+      Pencil
     } from 'https://esm.sh/lucide-react@0.460.0?deps=react@18.3.1';
 
     const html = htm.bind(React.createElement);
@@ -314,6 +315,20 @@
           broadcast();
           return newItem;
         },
+        async updateQuiz(quizId, quizData) {
+          const list = readList(QUIZZES_KEY);
+          let updatedItem = null;
+          const nextList = list.map((q) => {
+            if (q.id === quizId) {
+              updatedItem = { ...q, ...quizData, id: quizId, updatedAtMs: Date.now() };
+              return updatedItem;
+            }
+            return q;
+          });
+          writeList(QUIZZES_KEY, nextList);
+          broadcast();
+          return updatedItem;
+        },
         async deleteQuiz(quizId) {
           const list = readList(QUIZZES_KEY).filter((q) => q.id !== quizId);
           writeList(QUIZZES_KEY, list);
@@ -334,7 +349,7 @@
       const [
         { initializeApp },
         { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged },
-        { getFirestore, collection, addDoc, onSnapshot, deleteDoc, doc }
+        { getFirestore, collection, addDoc, onSnapshot, deleteDoc, updateDoc, doc }
       ] = await Promise.all([
         import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js'),
         import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'),
@@ -422,6 +437,12 @@
           const payload = { ...quizData, authorId: currentUser.uid };
           const ref = await addDoc(quizzesRef, payload);
           return { id: ref.id, ...payload };
+        },
+        async updateQuiz(quizId, quizData) {
+          const ref = doc(db, 'artifacts', namespace, 'public', 'data', 'quizzes', quizId);
+          const payload = { ...quizData, updatedAtMs: Date.now() };
+          await updateDoc(ref, payload);
+          return { id: quizId, ...payload };
         },
         async deleteQuiz(quizId) {
           await deleteDoc(doc(db, 'artifacts', namespace, 'public', 'data', 'quizzes', quizId));
@@ -1041,16 +1062,64 @@
       const [copiedId, setCopiedId] = useState(null);
       const [deleteConfirmId, setDeleteConfirmId] = useState(null);
       const [qrQuiz, setQrQuiz] = useState(null);
+      const [editingQuizId, setEditingQuizId] = useState(null);
 
-      // Tự động lưu nháp khi đang soạn đề để F5 không bị mất câu hỏi đang nhập
+      // Tự động lưu nháp khi đang soạn đề mới để F5 không bị mất câu hỏi đang nhập
       useEffect(() => {
+        if (editingQuizId) return;
         try {
           localStorage.setItem(
             DRAFT_KEY,
             JSON.stringify({ title, description, duration, shuffleQuestions, questions })
           );
         } catch {}
-      }, [title, description, duration, shuffleQuestions, questions]);
+      }, [title, description, duration, shuffleQuestions, questions, editingQuizId]);
+
+      const resetToNewQuizForm = () => {
+        setEditingQuizId(null);
+        try {
+          const raw = localStorage.getItem(DRAFT_KEY);
+          const draft = raw ? JSON.parse(raw) : null;
+          if (draft) {
+            setTitle(draft.title || '');
+            setDescription(draft.description || '');
+            setDuration(draft.duration ?? 15);
+            setShuffleQuestions(typeof draft.shuffleQuestions === 'boolean' ? draft.shuffleQuestions : true);
+            setQuestions(
+              Array.isArray(draft.questions) && draft.questions.length > 0
+                ? draft.questions
+                : [{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }]
+            );
+            return;
+          }
+        } catch {}
+        setTitle('');
+        setDescription('');
+        setDuration(15);
+        setShuffleQuestions(true);
+        setQuestions([{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }]);
+      };
+
+      const handleStartEditQuiz = (quiz) => {
+        setEditingQuizId(quiz.id);
+        setTitle(quiz.title || '');
+        setDescription(quiz.description || '');
+        setDuration(quiz.duration ?? 15);
+        setShuffleQuestions(Boolean(quiz.shuffleQuestions));
+        const mappedQuestions = Array.isArray(quiz.questions) && quiz.questions.length > 0
+          ? quiz.questions.map((q, idx) => ({
+              id: q.id || `edit_${idx}_${Date.now()}`,
+              text: q.text || '',
+              options: Array.isArray(q.options) && q.options.length === 4
+                ? [...q.options]
+                : ['', '', '', ''],
+              correctIndex: Number(q.correctIndex) || 0
+            }))
+          : [{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }];
+        setQuestions(mappedQuestions);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showToast(`Đang chỉnh sửa đề "${quiz.title}"`, 'info');
+      };
 
       const handleAddQuestion = () => {
         setQuestions([
@@ -1113,23 +1182,35 @@
             correctIndex: q.correctIndex
           }));
 
-          const createdQuiz = await store.addQuiz({
+          const payload = {
             title: title.trim(),
             description: description.trim(),
             duration: Number(duration) || 10,
             shuffleQuestions,
-            questions: cleanedQuestions,
-            createdAtMs: Date.now()
-          });
+            questions: cleanedQuestions
+          };
 
-          showToast('Đã lưu đề thi và tạo mã QR riêng thành công!', 'success');
-          setTitle('');
-          setDescription('');
-          setDuration(15);
-          setQuestions([{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }]);
-          try { localStorage.removeItem(DRAFT_KEY); } catch {}
-          // Mở ngay mã QR của đề vừa tạo
-          setQrQuiz(createdQuiz);
+          let savedQuiz;
+          if (editingQuizId) {
+            savedQuiz = await store.updateQuiz(editingQuizId, payload);
+            showToast('Đã cập nhật đề thi thành công!', 'success');
+            setEditingQuizId(null);
+            resetToNewQuizForm();
+          } else {
+            savedQuiz = await store.addQuiz({
+              ...payload,
+              createdAtMs: Date.now()
+            });
+            showToast('Đã lưu đề thi và tạo mã QR riêng thành công!', 'success');
+            setTitle('');
+            setDescription('');
+            setDuration(15);
+            setShuffleQuestions(true);
+            setQuestions([{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }]);
+            try { localStorage.removeItem(DRAFT_KEY); } catch {}
+          }
+          // Mở ngay mã QR của đề vừa tạo hoặc vừa cập nhật
+          if (savedQuiz) setQrQuiz(savedQuiz);
         } catch (error) {
           console.error('Lỗi khi lưu quiz:', error);
           showToast('Có lỗi xảy ra khi lưu đề thi. Vui lòng thử lại!', 'error');
@@ -1155,6 +1236,9 @@
           await store.deleteQuiz(quizId);
           showToast('Đã xóa bài kiểm tra.', 'info');
           setDeleteConfirmId(null);
+          if (editingQuizId === quizId) {
+            resetToNewQuizForm();
+          }
         } catch (error) {
           console.error('Lỗi xóa quiz:', error);
           showToast('Không thể xóa bài kiểm tra.', 'error');
@@ -1176,14 +1260,31 @@
 
           <div className="lg:col-span-7 space-y-6">
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6">
-              <div className="flex items-center gap-2.5 mb-5 pb-4 border-b border-slate-100">
-                <div className="p-2 bg-indigo-50 text-indigo-600 rounded-lg">
-                  <${FileText} className="w-5 h-5" />
+              <div className="flex items-center justify-between gap-2.5 mb-5 pb-4 border-b border-slate-100">
+                <div className="flex items-center gap-2.5">
+                  <div className=${`p-2 rounded-lg ${editingQuizId ? 'bg-amber-50 text-amber-600' : 'bg-indigo-50 text-indigo-600'}`}>
+                    ${editingQuizId ? html`<${Pencil} className="w-5 h-5" />` : html`<${FileText} className="w-5 h-5" />`}
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      ${editingQuizId ? `Chỉnh Sửa Đề Thi (${editingQuizId})` : 'Soạn Đề Kiểm Tra Mới (Giáo viên)'}
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      ${editingQuizId
+                        ? 'Chỉnh sửa nội dung câu hỏi, đáp án rồi bấm Lưu Cập Nhật'
+                        : 'Xuất bản đề để nhận ngay mã QR riêng cho học sinh quét vào thi'}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">Soạn Đề Kiểm Tra Mới (Giáo viên)</h2>
-                  <p className="text-xs text-slate-500">Xuất bản đề để nhận ngay mã QR riêng cho học sinh quét vào thi</p>
-                </div>
+                ${editingQuizId && html`
+                  <button
+                    type="button"
+                    onClick=${resetToNewQuizForm}
+                    className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold shrink-0"
+                  >
+                    Hủy sửa
+                  </button>
+                `}
               </div>
 
               ${window.location.protocol === 'file:' && html`
@@ -1349,10 +1450,18 @@
                   <button
                     type="submit"
                     disabled=${isSaving}
-                    className="flex-1 flex items-center justify-center gap-2 py-3 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md shadow-indigo-200 transition-all disabled:opacity-60"
+                    className=${`flex-1 flex items-center justify-center gap-2 py-3 px-6 rounded-xl text-white font-semibold text-sm shadow-md transition-all disabled:opacity-60 ${
+                      editingQuizId
+                        ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-200'
+                        : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200'
+                    }`}
                   >
                     <${Sparkles} className="w-4 h-4" />
-                    <span>${isSaving ? 'Đang tạo đề & QR...' : 'Lưu Đề & Tạo Mã QR'}</span>
+                    <span>
+                      ${isSaving
+                        ? (editingQuizId ? 'Đang cập nhật...' : 'Đang tạo đề & QR...')
+                        : (editingQuizId ? 'Lưu Cập Nhật & Mã QR' : 'Lưu Đề & Tạo Mã QR')}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -1381,10 +1490,15 @@
                     <div className="space-y-3.5 max-h-[760px] overflow-y-auto pr-1">
                       ${quizzes.map((quiz) => {
                         const shareUrl = buildQuizShareUrl(quiz, storageMode);
+                        const isEditingThis = editingQuizId === quiz.id;
                         return html`
                           <div
                             key=${quiz.id}
-                            className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-white hover:shadow-md transition-all space-y-3"
+                            className=${`p-4 rounded-xl border transition-all space-y-3 ${
+                              isEditingThis
+                                ? 'border-amber-400 bg-amber-50/40 ring-1 ring-amber-300 shadow-sm'
+                                : 'border-slate-200 bg-slate-50/50 hover:bg-white hover:shadow-md'
+                            }`}
                           >
                             <div className="flex items-start justify-between gap-3">
                               <div
@@ -1453,6 +1567,15 @@
                               </div>
 
                               <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  onClick=${() => handleStartEditQuiz(quiz)}
+                                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-700 hover:bg-amber-100 transition-colors"
+                                  title="Chỉnh sửa đề này"
+                                >
+                                  <${Pencil} className="w-3.5 h-3.5" />
+                                  <span>Sửa</span>
+                                </button>
+
                                 <button
                                   onClick=${() => setQrQuiz(quiz)}
                                   className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition-colors"
