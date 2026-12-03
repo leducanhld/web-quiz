@@ -258,7 +258,11 @@
       };
 
       const writeList = (key, list) => {
-        localStorage.setItem(key, JSON.stringify(list));
+        try {
+          localStorage.setItem(key, JSON.stringify(list));
+        } catch (err) {
+          console.error('Không thể ghi vào localStorage:', err);
+        }
       };
 
       if (readList(QUIZZES_KEY).length === 0) {
@@ -689,7 +693,7 @@
       const handleSubmit = (e) => {
         e.preventDefault();
         if (pin.trim() === TEACHER_PIN) {
-          sessionStorage.setItem(TEACHER_SESSION_KEY, '1');
+          try { localStorage.setItem(TEACHER_SESSION_KEY, '1'); } catch {}
           showToast('Đăng nhập quyền Giáo viên thành công!', 'success');
           onSuccess();
         } else {
@@ -757,14 +761,20 @@
       const [submissions, setSubmissions] = useState([]);
       const [loading, setLoading] = useState(true);
 
-      const [isTeacher, setIsTeacher] = useState(() => sessionStorage.getItem(TEACHER_SESSION_KEY) === '1');
+      const [isTeacher, setIsTeacher] = useState(() => {
+        try { return localStorage.getItem(TEACHER_SESSION_KEY) === '1'; } catch { return false; }
+      });
       const [showLoginModal, setShowLoginModal] = useState(false);
 
-      // Mặc định luôn là màn hình học sinh. Giáo viên đăng nhập mới chuyển sang 'teacher' hoặc 'results'
+      // Mặc định luôn là màn hình học sinh. Giáo viên đã đăng nhập mới tự mở tab 'teacher'
       const [activeTab, setActiveTab] = useState(() => {
         const params = new URLSearchParams(window.location.search);
         if (params.get('quiz') || params.get('d')) return 'student';
-        return sessionStorage.getItem(TEACHER_SESSION_KEY) === '1' ? 'teacher' : 'student';
+        try {
+          return localStorage.getItem(TEACHER_SESSION_KEY) === '1' ? 'teacher' : 'student';
+        } catch {
+          return 'student';
+        }
       });
 
       const [toast, setToast] = useState(null);
@@ -827,7 +837,7 @@
       }, []);
 
       const handleLogoutTeacher = () => {
-        sessionStorage.removeItem(TEACHER_SESSION_KEY);
+        try { localStorage.removeItem(TEACHER_SESSION_KEY); } catch {}
         setIsTeacher(false);
         setActiveTab('student');
         showToast('Đã thoát chế độ Giáo viên.', 'info');
@@ -1006,17 +1016,41 @@
     // PHÂN HỆ 1: TRANG TẠO ĐỀ & CẤP MÃ QR (CHỈ DÀNH CHO GIÁO VIÊN)
     // =====================================================================
     function TeacherBuilder({ quizzes, store, storageMode, showToast }) {
-      const [title, setTitle] = useState('');
-      const [description, setDescription] = useState('');
-      const [duration, setDuration] = useState(15);
-      const [shuffleQuestions, setShuffleQuestions] = useState(true);
-      const [questions, setQuestions] = useState([
-        { id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }
-      ]);
+      const DRAFT_KEY = `eduquiz_draft_${appId}`;
+      const initialDraft = useMemo(() => {
+        try {
+          const raw = localStorage.getItem(DRAFT_KEY);
+          return raw ? JSON.parse(raw) : null;
+        } catch {
+          return null;
+        }
+      }, []);
+
+      const [title, setTitle] = useState(initialDraft?.title || '');
+      const [description, setDescription] = useState(initialDraft?.description || '');
+      const [duration, setDuration] = useState(initialDraft?.duration ?? 15);
+      const [shuffleQuestions, setShuffleQuestions] = useState(
+        typeof initialDraft?.shuffleQuestions === 'boolean' ? initialDraft.shuffleQuestions : true
+      );
+      const [questions, setQuestions] = useState(
+        Array.isArray(initialDraft?.questions) && initialDraft.questions.length > 0
+          ? initialDraft.questions
+          : [{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }]
+      );
       const [isSaving, setIsSaving] = useState(false);
       const [copiedId, setCopiedId] = useState(null);
       const [deleteConfirmId, setDeleteConfirmId] = useState(null);
       const [qrQuiz, setQrQuiz] = useState(null);
+
+      // Tự động lưu nháp khi đang soạn đề để F5 không bị mất câu hỏi đang nhập
+      useEffect(() => {
+        try {
+          localStorage.setItem(
+            DRAFT_KEY,
+            JSON.stringify({ title, description, duration, shuffleQuestions, questions })
+          );
+        } catch {}
+      }, [title, description, duration, shuffleQuestions, questions]);
 
       const handleAddQuestion = () => {
         setQuestions([
@@ -1093,6 +1127,7 @@
           setDescription('');
           setDuration(15);
           setQuestions([{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }]);
+          try { localStorage.removeItem(DRAFT_KEY); } catch {}
           // Mở ngay mã QR của đề vừa tạo
           setQrQuiz(createdQuiz);
         } catch (error) {
@@ -1150,6 +1185,15 @@
                   <p className="text-xs text-slate-500">Xuất bản đề để nhận ngay mã QR riêng cho học sinh quét vào thi</p>
                 </div>
               </div>
+
+              ${window.location.protocol === 'file:' && html`
+                <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+                  <${AlertTriangle} className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    Bạn đang mở file trực tiếp (<code>file://</code>). Một số trình duyệt không giữ dữ liệu sau khi F5 ở chế độ này. Hãy mở qua link GitHub Pages (<code>https://leducanhld.github.io/web-quiz/</code>) hoặc cấu hình Firebase để lưu vĩnh viễn.
+                  </span>
+                </div>
+              `}
 
               <form onSubmit=${handleSaveQuiz} className="space-y-5">
                 <div className="space-y-4 bg-slate-50/80 p-4 rounded-xl border border-slate-200/70">
