@@ -1,29 +1,15 @@
-// =========================================================================
-// CẤU HÌNH GIÁO VIÊN & FIREBASE (MIỄN PHÍ)
-// =========================================================================
-
-// 1. MÃ PIN ĐĂNG NHẬP GIÁO VIÊN (dùng để mở quyền Tạo Quiz, xem Mã QR & Bảng điểm)
-// Bạn nên đổi mã PIN này trước khi đưa lên GitHub công khai.
+// PIN giáo viên
 window.__teacher_pin = "giaovien123";
 
-// 2. CẤU HÌNH FIREBASE (TÙY CHỌN)
-// Mặc định: Lưu cục bộ trên trình duyệt; mã QR tự động nhúng nội dung đề
-// để học sinh quét trên điện thoại vẫn làm được bài ngay.
-//
-// Nếu muốn thu bảng điểm từ điện thoại học sinh về máy giáo viên theo thời gian thực:
-// 1. Tạo dự án miễn phí tại https://console.firebase.google.com/
-// 2. Bật Authentication (Anonymous) và Firestore Database.
-// 3. Bỏ comment đoạn dưới và dán thông tin firebaseConfig của bạn vào:
-// =========================================================================
-
-
+// Namespace dùng chung cho tất cả thiết bị
 window.__app_id = "eduquiz-pro";
+
+// Cấu hình Firebase
 window.__firebase_config = JSON.stringify({
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "YOUR_APP_ID"
+  apiKey: "AIzaSyBKXljYVXG5relMVfGw_Zmrh1g8C07L2mo",
+  authDomain: "eduquiz-pro-96b32.firebaseapp.com",
+  projectId: "eduquiz-pro-96b32",
+  storageBucket: "eduquiz-pro-96b32.firebasestorage.app",
+  messagingSenderId: "685951016841",
+  appId: "685951016841:web:6390fad1a0100e7f984b58"
 });
-*/
