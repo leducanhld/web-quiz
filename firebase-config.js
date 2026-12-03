@@ -16,7 +16,7 @@ window.__teacher_pin = "giaovien123";
 // 3. Bỏ comment đoạn dưới và dán thông tin firebaseConfig của bạn vào:
 // =========================================================================
 
-/*
+
 window.__app_id = "eduquiz-pro";
 window.__firebase_config = JSON.stringify({
   apiKey: "YOUR_API_KEY",
