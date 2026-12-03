@@ -1,0 +1,1716 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EduQuiz Pro - Hệ thống Trắc nghiệm Trực tuyến</title>
+  <meta name="description" content="Nền tảng tạo đề, làm bài kiểm tra trắc nghiệm trực tuyến và chấm điểm tự động miễn phí dành cho Giáo viên & Học sinh." />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="./firebase-config.js"></script>
+  <style>
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fadeIn {
+      animation: fadeIn 0.25s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased">
+  <div id="root">
+    <div class="min-h-screen flex flex-col items-center justify-center text-slate-500">
+      <div class="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mb-4"></div>
+      <p class="font-medium text-sm">Đang khởi tạo EduQuiz Pro...</p>
+    </div>
+  </div>
+
+  <script type="module">
+    import React, { useState, useEffect, useRef, useMemo } from 'https://esm.sh/react@18.3.1';
+    import { createRoot } from 'https://esm.sh/react-dom@18.3.1/client';
+    import htm from 'https://esm.sh/htm@3.1.1';
+    import {
+      BookOpen,
+      PlusCircle,
+      Play,
+      Trophy,
+      Clock,
+      CheckCircle2,
+      XCircle,
+      Trash2,
+      Copy,
+      Check,
+      AlertTriangle,
+      Users,
+      GraduationCap,
+      RotateCcw,
+      Shuffle,
+      Eye,
+      FileText,
+      Sparkles,
+      Search,
+      ChevronRight,
+      Award,
+      Database,
+      Cloud
+    } from 'https://esm.sh/lucide-react@0.460.0?deps=react@18.3.1';
+
+    const html = htm.bind(React.createElement);
+
+    // ==========================================
+    // 1. CẤU HÌNH & DỮ LIỆU MẪU
+    // ==========================================
+    const rawFirebaseConfig = typeof window.__firebase_config !== 'undefined'
+      ? (typeof window.__firebase_config === 'string'
+          ? JSON.parse(window.__firebase_config)
+          : window.__firebase_config)
+      : null;
+
+    const hasValidFirebaseConfig = Boolean(
+      rawFirebaseConfig &&
+      rawFirebaseConfig.apiKey &&
+      rawFirebaseConfig.apiKey !== 'demo-key' &&
+      rawFirebaseConfig.projectId &&
+      rawFirebaseConfig.projectId !== 'demo-project'
+    );
+
+    const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'default-quiz-app';
+
+    const SAMPLE_QUIZ = {
+      title: "Kiểm tra Kiến thức Tổng hợp & Tin học Cơ bản (Đề Mẫu)",
+      description: "Bài kiểm tra nhanh gồm 5 câu hỏi trắc nghiệm giúp học sinh làm quen với hệ thống thi trực tuyến.",
+      duration: 5,
+      shuffleQuestions: true,
+      questions: [
+        {
+          id: "q1",
+          text: "Đơn vị đo lường thông tin nhỏ nhất trong máy tính là gì?",
+          options: ["Byte", "Bit", "Kilobyte", "Megabyte"],
+          correctIndex: 1
+        },
+        {
+          id: "q2",
+          text: "Hành tinh nào lớn nhất trong Hệ Mặt Trời của chúng ta?",
+          options: ["Trái Đất", "Sao Hỏa", "Sao Mộc", "Sao Thổ"],
+          correctIndex: 2
+        },
+        {
+          id: "q3",
+          text: "Phím tắt nào trên Windows dùng để sao chép (Copy) dữ liệu đã chọn?",
+          options: ["Ctrl + V", "Ctrl + X", "Ctrl + Z", "Ctrl + C"],
+          correctIndex: 3
+        },
+        {
+          id: "q4",
+          text: "Đỉnh núi nào cao nhất Việt Nam và được mệnh danh là 'Nóc nhà Đông Dương'?",
+          options: ["Fansipan", "Pu Si Lung", "Bạch Mộc Lương Tử", "Ngọc Linh"],
+          correctIndex: 0
+        },
+        {
+          id: "q5",
+          text: "Trong lập trình web, ngôn ngữ nào dùng để tạo cấu trúc khung cho trang web?",
+          options: ["Python", "HTML", "C++", "SQL"],
+          correctIndex: 1
+        }
+      ]
+    };
+
+    function shuffleArray(array) {
+      const newArr = [...array];
+      for (let i = newArr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [newArr[i], newArr[j]] = [newArr[j], newArr[i]];
+      }
+      return newArr;
+    }
+
+    function formatTime(seconds) {
+      const mins = Math.floor(seconds / 60);
+      const secs = seconds % 60;
+      return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    }
+
+    // ==========================================
+    // 2. DATA ADAPTER (FIREBASE + LOCALSTORAGE FALLBACK)
+    // ==========================================
+    function createLocalStore(namespace) {
+      const QUIZZES_KEY = `eduquiz_quizzes_${namespace}`;
+      const SUBMISSIONS_KEY = `eduquiz_submissions_${namespace}`;
+      const UID_KEY = `eduquiz_uid_${namespace}`;
+      const channel = typeof BroadcastChannel !== 'undefined'
+        ? new BroadcastChannel(`eduquiz_channel_${namespace}`)
+        : null;
+
+      let uid = localStorage.getItem(UID_KEY);
+      if (!uid) {
+        uid = 'local_' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem(UID_KEY, uid);
+      }
+
+      const readList = (key) => {
+        try {
+          const raw = localStorage.getItem(key);
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      };
+
+      const writeList = (key, list) => {
+        localStorage.setItem(key, JSON.stringify(list));
+      };
+
+      // Seed đề mẫu ngay nếu chưa có đề nào
+      if (readList(QUIZZES_KEY).length === 0) {
+        writeList(QUIZZES_KEY, [{
+          id: 'DE-MAU-01',
+          ...SAMPLE_QUIZ,
+          authorId: uid,
+          createdAtMs: Date.now()
+        }]);
+      }
+
+      const listeners = new Set();
+      const notify = () => {
+        const quizzes = readList(QUIZZES_KEY).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        const submissions = readList(SUBMISSIONS_KEY).sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
+        listeners.forEach((cb) => cb({ quizzes, submissions }));
+      };
+
+      const onStorage = (e) => {
+        if (e.key === QUIZZES_KEY || e.key === SUBMISSIONS_KEY) {
+          notify();
+        }
+      };
+      window.addEventListener('storage', onStorage);
+      if (channel) {
+        channel.onmessage = () => notify();
+      }
+
+      const broadcast = () => {
+        notify();
+        if (channel) channel.postMessage({ type: 'sync', at: Date.now() });
+      };
+
+      return {
+        mode: 'local',
+        user: { uid },
+        subscribe(cb) {
+          listeners.add(cb);
+          notify();
+          return () => {
+            listeners.delete(cb);
+            if (listeners.size === 0) {
+              window.removeEventListener('storage', onStorage);
+              if (channel) channel.close();
+            }
+          };
+        },
+        async addQuiz(quizData) {
+          const list = readList(QUIZZES_KEY);
+          const id = 'QZ-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+          const newItem = { id, ...quizData, authorId: uid };
+          writeList(QUIZZES_KEY, [newItem, ...list]);
+          broadcast();
+          return id;
+        },
+        async deleteQuiz(quizId) {
+          const list = readList(QUIZZES_KEY).filter((q) => q.id !== quizId);
+          writeList(QUIZZES_KEY, list);
+          broadcast();
+        },
+        async addSubmission(payload) {
+          const list = readList(SUBMISSIONS_KEY);
+          const id = 'SUB-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+          const newItem = { id, ...payload, studentUid: uid };
+          writeList(SUBMISSIONS_KEY, [newItem, ...list]);
+          broadcast();
+          return id;
+        }
+      };
+    }
+
+    async function createFirebaseStore(config, namespace) {
+      const [
+        { initializeApp },
+        { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged },
+        { getFirestore, collection, addDoc, onSnapshot, deleteDoc, doc }
+      ] = await Promise.all([
+        import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js'),
+        import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js'),
+        import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js')
+      ]);
+
+      const app = initializeApp(config);
+      const auth = getAuth(app);
+      const db = getFirestore(app);
+
+      if (typeof window.__initial_auth_token !== 'undefined' && window.__initial_auth_token) {
+        await signInWithCustomToken(auth, window.__initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+
+      const currentUser = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Firebase auth timeout')), 8000);
+        const unsub = onAuthStateChanged(auth, (u) => {
+          if (u) {
+            clearTimeout(timer);
+            unsub();
+            resolve(u);
+          }
+        }, (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+
+      const quizzesRef = collection(db, 'artifacts', namespace, 'public', 'data', 'quizzes');
+      const submissionsRef = collection(db, 'artifacts', namespace, 'public', 'data', 'submissions');
+
+      return {
+        mode: 'firebase',
+        user: currentUser,
+        subscribe(cb, onError) {
+          let latestQuizzes = [];
+          let latestSubmissions = [];
+          let seeded = false;
+
+          const emit = () => cb({ quizzes: latestQuizzes, submissions: latestSubmissions });
+
+          const unsubQuizzes = onSnapshot(
+            quizzesRef,
+            async (snapshot) => {
+              const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+              list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+              latestQuizzes = list;
+              emit();
+
+              if (list.length === 0 && !seeded) {
+                seeded = true;
+                try {
+                  await addDoc(quizzesRef, {
+                    ...SAMPLE_QUIZ,
+                    authorId: currentUser.uid,
+                    createdAtMs: Date.now()
+                  });
+                } catch (e) {
+                  console.error('Không thể tạo đề mẫu:', e);
+                }
+              }
+            },
+            (err) => onError && onError(err)
+          );
+
+          const unsubSubmissions = onSnapshot(
+            submissionsRef,
+            (snapshot) => {
+              const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+              list.sort((a, b) => (b.submittedAtMs || 0) - (a.submittedAtMs || 0));
+              latestSubmissions = list;
+              emit();
+            },
+            (err) => onError && onError(err)
+          );
+
+          return () => {
+            unsubQuizzes();
+            unsubSubmissions();
+          };
+        },
+        async addQuiz(quizData) {
+          const ref = await addDoc(quizzesRef, {
+            ...quizData,
+            authorId: currentUser.uid
+          });
+          return ref.id;
+        },
+        async deleteQuiz(quizId) {
+          await deleteDoc(doc(db, 'artifacts', namespace, 'public', 'data', 'quizzes', quizId));
+        },
+        async addSubmission(payload) {
+          const ref = await addDoc(submissionsRef, {
+            ...payload,
+            studentUid: currentUser.uid
+          });
+          return ref.id;
+        }
+      };
+    }
+
+    // ==========================================
+    // 3. ỨNG DỤNG CHÍNH
+    // ==========================================
+    function App() {
+      const [store, setStore] = useState(null);
+      const [storageMode, setStorageMode] = useState('local');
+      const [quizzes, setQuizzes] = useState([]);
+      const [submissions, setSubmissions] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [activeTab, setActiveTab] = useState('student');
+      const [toast, setToast] = useState(null);
+      const toastTimerRef = useRef(null);
+
+      const showToast = (message, type = 'info') => {
+        setToast({ message, type });
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+      };
+
+      useEffect(() => {
+        let unsub = null;
+        let cancelled = false;
+
+        async function init() {
+          let activeStore = null;
+          if (hasValidFirebaseConfig) {
+            try {
+              activeStore = await createFirebaseStore(rawFirebaseConfig, appId);
+            } catch (err) {
+              console.error('Lỗi kết nối Firebase, chuyển sang chế độ cục bộ:', err);
+              showToast('Không thể kết nối Firebase, đã chuyển sang lưu cục bộ.', 'info');
+            }
+          }
+          if (!activeStore) {
+            activeStore = createLocalStore(appId);
+          }
+
+          if (cancelled) return;
+          setStore(activeStore);
+          setStorageMode(activeStore.mode);
+
+          unsub = activeStore.subscribe(
+            ({ quizzes: qList, submissions: sList }) => {
+              if (cancelled) return;
+              setQuizzes(qList);
+              setSubmissions(sList);
+              setLoading(false);
+            },
+            (err) => {
+              console.error('Lỗi tải dữ liệu:', err);
+              setLoading(false);
+            }
+          );
+        }
+
+        init();
+        return () => {
+          cancelled = true;
+          if (unsub) unsub();
+        };
+      }, []);
+
+      return html`
+        <div className="min-h-screen bg-slate-50 text-slate-800 font-sans flex flex-col">
+          ${toast && html`
+            <div className="fixed bottom-5 right-5 z-50 animate-bounce">
+              <div className=${`flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border text-sm font-medium ${
+                toast.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : toast.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-indigo-600 border-indigo-500 text-white'
+              }`}>
+                ${toast.type === 'error'
+                  ? html`<${AlertTriangle} className="w-5 h-5 shrink-0" />`
+                  : html`<${CheckCircle2} className="w-5 h-5 shrink-0" />`}
+                <span>${toast.message}</span>
+              </div>
+            </div>
+          `}
+
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+            <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
+              <div
+                onClick=${() => setActiveTab('student')}
+                className="flex items-center gap-2.5 cursor-pointer group"
+              >
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
+                  <${GraduationCap} className="w-6 h-6" />
+                </div>
+                <div>
+                  <h1 className="text-lg sm:text-xl font-bold bg-gradient-to-r from-indigo-700 to-violet-700 bg-clip-text text-transparent leading-tight">
+                    EduQuiz Pro
+                  </h1>
+                  <p className="text-[11px] text-slate-500 hidden sm:block">Hệ thống Trắc nghiệm Trực tuyến</p>
+                </div>
+              </div>
+
+              <nav className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+                <button
+                  onClick=${() => setActiveTab('student')}
+                  className=${`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+                    activeTab === 'student'
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <${Play} className="w-4 h-4" />
+                  <span>Làm bài thi</span>
+                </button>
+
+                <button
+                  onClick=${() => setActiveTab('teacher')}
+                  className=${`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+                    activeTab === 'teacher'
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <${PlusCircle} className="w-4 h-4" />
+                  <span>Tạo Quiz</span>
+                </button>
+
+                <button
+                  onClick=${() => setActiveTab('results')}
+                  className=${`flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+                    activeTab === 'results'
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <${Trophy} className="w-4 h-4" />
+                  <span>Bảng điểm</span>
+                  ${submissions.length > 0 && html`
+                    <span className="ml-1 px-1.5 py-0.5 text-[10px] bg-indigo-100 text-indigo-700 rounded-full">
+                      ${submissions.length}
+                    </span>
+                  `}
+                </button>
+              </nav>
+            </div>
+          </header>
+
+          <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+            ${loading
+              ? html`
+                  <div className="flex flex-col items-center justify-center py-24 text-slate-500">
+                    <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mb-4"></div>
+                    <p className="font-medium">Đang kết nối dữ liệu lớp học...</p>
+                  </div>
+                `
+              : html`
+                  ${activeTab === 'student' && html`
+                    <${StudentPortal}
+                      quizzes=${quizzes}
+                      store=${store}
+                      showToast=${showToast}
+                      onGoToResults=${() => setActiveTab('results')}
+                    />
+                  `}
+                  ${activeTab === 'teacher' && html`
+                    <${TeacherBuilder}
+                      quizzes=${quizzes}
+                      store=${store}
+                      showToast=${showToast}
+                    />
+                  `}
+                  ${activeTab === 'results' && html`
+                    <${ResultsDashboard}
+                      quizzes=${quizzes}
+                      submissions=${submissions}
+                    />
+                  `}
+                `}
+          </main>
+
+          <footer className="bg-white border-t border-slate-200 py-4 px-4 text-center text-xs text-slate-500">
+            <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+              <span>EduQuiz Pro • Nền tảng tạo & chấm điểm trắc nghiệm miễn phí dành cho Giáo viên & Học sinh</span>
+              <span className=${`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium ${
+                storageMode === 'firebase'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+              }`}>
+                ${storageMode === 'firebase'
+                  ? html`<${Cloud} className="w-3.5 h-3.5" /><span>Đồng bộ Cloud (Firebase)</span>`
+                  : html`<${Database} className="w-3.5 h-3.5" /><span>Lưu cục bộ (Trình duyệt)</span>`}
+              </span>
+            </div>
+          </footer>
+        </div>
+      `;
+    }
+
+    // =====================================================================
+    // PHÂN HỆ 1: TRANG TẠO & QUẢN LÝ QUIZ CHO GIÁO VIÊN
+    // =====================================================================
+    function TeacherBuilder({ quizzes, store, showToast }) {
+      const [title, setTitle] = useState('');
+      const [description, setDescription] = useState('');
+      const [duration, setDuration] = useState(15);
+      const [shuffleQuestions, setShuffleQuestions] = useState(true);
+      const [questions, setQuestions] = useState([
+        { id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }
+      ]);
+      const [isSaving, setIsSaving] = useState(false);
+      const [copiedId, setCopiedId] = useState(null);
+      const [deleteConfirmId, setDeleteConfirmId] = useState(null);
+
+      const handleAddQuestion = () => {
+        setQuestions([
+          ...questions,
+          { id: Date.now() + Math.random(), text: '', options: ['', '', '', ''], correctIndex: 0 }
+        ]);
+      };
+
+      const handleRemoveQuestion = (index) => {
+        if (questions.length <= 1) {
+          showToast('Bài kiểm tra cần có ít nhất 1 câu hỏi!', 'error');
+          return;
+        }
+        setQuestions(questions.filter((_, i) => i !== index));
+      };
+
+      const updateQuestionText = (index, value) => {
+        setQuestions(questions.map((q, i) => (i === index ? { ...q, text: value } : q)));
+      };
+
+      const updateOptionText = (qIndex, optIndex, value) => {
+        setQuestions(questions.map((q, i) => {
+          if (i !== qIndex) return q;
+          const nextOpts = q.options.map((o, oi) => (oi === optIndex ? value : o));
+          return { ...q, options: nextOpts };
+        }));
+      };
+
+      const setCorrectOption = (qIndex, optIndex) => {
+        setQuestions(questions.map((q, i) => (i === qIndex ? { ...q, correctIndex: optIndex } : q)));
+      };
+
+      const handleSaveQuiz = async (e) => {
+        e.preventDefault();
+        if (!store) return;
+
+        if (!title.trim()) {
+          showToast('Vui lòng nhập tiêu đề bài kiểm tra!', 'error');
+          return;
+        }
+
+        for (let i = 0; i < questions.length; i++) {
+          const q = questions[i];
+          if (!q.text.trim()) {
+            showToast(`Câu hỏi số ${i + 1} chưa có nội dung!`, 'error');
+            return;
+          }
+          if (q.options.some((opt) => !opt.trim())) {
+            showToast(`Câu hỏi số ${i + 1} cần điền đủ cả 4 đáp án A, B, C, D!`, 'error');
+            return;
+          }
+        }
+
+        setIsSaving(true);
+        try {
+          const cleanedQuestions = questions.map((q, idx) => ({
+            id: `q_${idx + 1}_${Date.now()}`,
+            text: q.text.trim(),
+            options: q.options.map((o) => o.trim()),
+            correctIndex: q.correctIndex
+          }));
+
+          await store.addQuiz({
+            title: title.trim(),
+            description: description.trim(),
+            duration: Number(duration) || 10,
+            shuffleQuestions,
+            questions: cleanedQuestions,
+            createdAtMs: Date.now()
+          });
+
+          showToast('Đã lưu đề thi thành công lên hệ thống!', 'success');
+          setTitle('');
+          setDescription('');
+          setDuration(15);
+          setQuestions([{ id: Date.now(), text: '', options: ['', '', '', ''], correctIndex: 0 }]);
+        } catch (error) {
+          console.error('Lỗi khi lưu quiz:', error);
+          showToast('Có lỗi xảy ra khi lưu đề thi. Vui lòng thử lại!', 'error');
+        } finally {
+          setIsSaving(false);
+        }
+      };
+
+      const handleCopyCode = async (quizId) => {
+        try {
+          await navigator.clipboard.writeText(quizId);
+          setCopiedId(quizId);
+          showToast('Đã sao chép Mã đề thi! Hãy gửi mã này cho học sinh.', 'success');
+          setTimeout(() => setCopiedId(null), 2500);
+        } catch {
+          showToast(`Mã đề của bạn: ${quizId}`, 'info');
+        }
+      };
+
+      const handleDeleteQuiz = async (quizId) => {
+        if (!store) return;
+        try {
+          await store.deleteQuiz(quizId);
+          showToast('Đã xóa bài kiểm tra.', 'info');
+          setDeleteConfirmId(null);
+        } catch (error) {
+          console.error('Lỗi xóa quiz:', error);
+          showToast('Không thể xóa bài kiểm tra.', 'error');
+        }
+      };
+
+      const optionLabels = ['A', 'B', 'C', 'D'];
+
+      return html`
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div className="lg:col-span-7 space-y-6">
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6">
+              <div className="flex items-center gap-2.5 mb-5 pb-4 border-b border-slate-100">
+                <div className="p-2 bg-indigo-50 text-indigo-600 rounded-lg">
+                  <${FileText} className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Soạn Đề Kiểm Tra Mới</h2>
+                  <p className="text-xs text-slate-500">Tạo câu hỏi trắc nghiệm 4 lựa chọn và xuất bản ngay</p>
+                </div>
+              </div>
+
+              <form onSubmit=${handleSaveQuiz} className="space-y-5">
+                <div className="space-y-4 bg-slate-50/80 p-4 rounded-xl border border-slate-200/70">
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1">
+                      Tiêu đề bài kiểm tra <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value=${title}
+                      onChange=${(e) => setTitle(e.target.value)}
+                      placeholder="Ví dụ: Kiểm tra 15 phút Toán Đại số - Chương 1"
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 mb-1">
+                      Hướng dẫn / Mô tả ngắn (Tùy chọn)
+                    </label>
+                    <input
+                      type="text"
+                      value=${description}
+                      onChange=${(e) => setDescription(e.target.value)}
+                      placeholder="Ví dụ: Học sinh làm bài nghiêm túc, không chuyển tab trình duyệt."
+                      className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-1">
+                        Thời gian làm bài (phút)
+                      </label>
+                      <div className="relative">
+                        <${Clock} className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                        <input
+                          type="number"
+                          min="1"
+                          max="180"
+                          value=${duration}
+                          onChange=${(e) => setDuration(e.target.value)}
+                          className="w-full pl-10 pr-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center sm:pt-6">
+                      <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked=${shuffleQuestions}
+                          onChange=${(e) => setShuffleQuestions(e.target.checked)}
+                          className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                        />
+                        <span className="text-sm font-medium text-slate-700 flex items-center gap-1.5">
+                          <${Shuffle} className="w-4 h-4 text-indigo-600" />
+                          Xáo trộn thứ tự câu hỏi
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">
+                      Danh sách câu hỏi (${questions.length} câu)
+                    </h3>
+                  </div>
+
+                  ${questions.map((q, qIndex) => html`
+                    <div
+                      key=${q.id}
+                      className="p-4 sm:p-5 bg-white border-2 border-slate-200 rounded-2xl space-y-3.5 hover:border-indigo-200 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-100 text-indigo-700">
+                          Câu ${qIndex + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick=${() => handleRemoveQuestion(qIndex)}
+                          className="text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                          title="Xóa câu hỏi này"
+                        >
+                          <${Trash2} className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <textarea
+                        rows="2"
+                        value=${q.text}
+                        onChange=${(e) => updateQuestionText(qIndex, e.target.value)}
+                        placeholder=${`Nhập nội dung câu hỏi số ${qIndex + 1}...`}
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
+                      />
+
+                      <div className="space-y-2">
+                        <p className="text-xs font-medium text-slate-500">
+                          Nhập 4 phương án và tích chọn <span className="text-emerald-600 font-semibold">đáp án đúng</span>:
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          ${q.options.map((opt, optIdx) => {
+                            const isCorrect = q.correctIndex === optIdx;
+                            return html`
+                              <div
+                                key=${optIdx}
+                                className=${`flex items-center gap-2 p-1.5 rounded-xl border transition-all ${
+                                  isCorrect
+                                    ? 'bg-emerald-50/70 border-emerald-400 ring-1 ring-emerald-400'
+                                    : 'bg-white border-slate-200'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick=${() => setCorrectOption(qIndex, optIdx)}
+                                  className=${`w-8 h-8 rounded-lg font-bold text-xs flex items-center justify-center shrink-0 transition-colors ${
+                                    isCorrect
+                                      ? 'bg-emerald-600 text-white shadow-sm'
+                                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                  }`}
+                                  title="Đánh dấu là đáp án đúng"
+                                >
+                                  ${optionLabels[optIdx]}
+                                </button>
+                                <input
+                                  type="text"
+                                  value=${opt}
+                                  onChange=${(e) => updateOptionText(qIndex, optIdx, e.target.value)}
+                                  placeholder=${`Đáp án ${optionLabels[optIdx]}`}
+                                  className="w-full text-sm bg-transparent outline-none pr-2 text-slate-800"
+                                />
+                              </div>
+                            `;
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  `)}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick=${handleAddQuestion}
+                    className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl border-2 border-dashed border-indigo-300 text-indigo-700 font-semibold text-sm hover:bg-indigo-50 transition-colors"
+                  >
+                    <${PlusCircle} className="w-4 h-4" />
+                    <span>Thêm câu hỏi mới</span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled=${isSaving}
+                    className="flex-1 flex items-center justify-center gap-2 py-3 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md shadow-indigo-200 transition-all disabled:opacity-60"
+                  >
+                    <${Sparkles} className="w-4 h-4" />
+                    <span>${isSaving ? 'Đang lưu đề...' : 'Lưu & Xuất Bản Đề Thi'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 space-y-4">
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6">
+              <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <${BookOpen} className="w-5 h-5 text-indigo-600" />
+                  <h2 className="text-lg font-bold text-slate-900">Ngân Hàng Đề Đã Tạo</h2>
+                </div>
+                <span className="px-2.5 py-1 bg-slate-100 text-slate-700 text-xs font-bold rounded-full">
+                  ${quizzes.length} đề
+                </span>
+              </div>
+
+              ${quizzes.length === 0
+                ? html`
+                    <div className="text-center py-10 text-slate-400 text-sm">
+                      Chưa có bài kiểm tra nào. Hãy tạo đề đầu tiên ở khung bên trái!
+                    </div>
+                  `
+                : html`
+                    <div className="space-y-3.5 max-h-[720px] overflow-y-auto pr-1">
+                      ${quizzes.map((quiz) => html`
+                        <div
+                          key=${quiz.id}
+                          className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-white hover:shadow-md transition-all space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h3 className="font-bold text-slate-900 text-sm leading-snug">
+                                ${quiz.title}
+                              </h3>
+                              <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-slate-500">
+                                <span className="flex items-center gap-1">
+                                  <${FileText} className="w-3.5 h-3.5 text-indigo-500" />
+                                  ${quiz.questions?.length || 0} câu
+                                </span>
+                                <span className="flex items-center gap-1">
+                                  <${Clock} className="w-3.5 h-3.5 text-amber-500" />
+                                  ${quiz.duration} phút
+                                </span>
+                                ${quiz.shuffleQuestions && html`
+                                  <span className="flex items-center gap-1 text-emerald-600 font-medium">
+                                    <${Shuffle} className="w-3 h-3" /> Trộn câu
+                                  </span>
+                                `}
+                              </div>
+                            </div>
+
+                            ${deleteConfirmId === quiz.id
+                              ? html`
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      onClick=${() => handleDeleteQuiz(quiz.id)}
+                                      className="px-2 py-1 bg-red-600 text-white text-xs font-semibold rounded-lg hover:bg-red-700"
+                                    >
+                                      Xóa
+                                    </button>
+                                    <button
+                                      onClick=${() => setDeleteConfirmId(null)}
+                                      className="px-2 py-1 bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg"
+                                    >
+                                      Hủy
+                                    </button>
+                                  </div>
+                                `
+                              : html`
+                                  <button
+                                    onClick=${() => setDeleteConfirmId(quiz.id)}
+                                    className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
+                                    title="Xóa đề thi"
+                                  >
+                                    <${Trash2} className="w-4 h-4" />
+                                  </button>
+                                `}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
+                            <div className="text-[11px] text-slate-500 truncate">
+                              Mã đề: <code className="px-1.5 py-0.5 bg-slate-200/70 text-slate-800 rounded font-mono">${quiz.id}</code>
+                            </div>
+                            <button
+                              onClick=${() => handleCopyCode(quiz.id)}
+                              className=${`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors shrink-0 ${
+                                copiedId === quiz.id
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                              }`}
+                            >
+                              ${copiedId === quiz.id
+                                ? html`<${Check} className="w-3.5 h-3.5" /><span>Đã chép mã</span>`
+                                : html`<${Copy} className="w-3.5 h-3.5" /><span>Sao chép mã</span>`}
+                            </button>
+                          </div>
+                        </div>
+                      `)}
+                    </div>
+                  `}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =====================================================================
+    // PHÂN HỆ 2: TRANG LÀM BÀI QUIZ CHO HỌC SINH
+    // =====================================================================
+    function StudentPortal({ quizzes, store, showToast, onGoToResults }) {
+      const [step, setStep] = useState('select');
+      const [selectedQuiz, setSelectedQuiz] = useState(null);
+      const [searchCode, setSearchCode] = useState('');
+
+      const [studentName, setStudentName] = useState('');
+      const [studentClass, setStudentClass] = useState('');
+
+      const [examQuestions, setExamQuestions] = useState([]);
+      const [userAnswers, setUserAnswers] = useState({});
+      const [timeLeft, setTimeLeft] = useState(0);
+      const [tabSwitches, setTabSwitches] = useState(0);
+      const [showTabWarning, setShowTabWarning] = useState(false);
+      const [isSubmitting, setIsSubmitting] = useState(false);
+      const [finalResult, setFinalResult] = useState(null);
+
+      const startTimeRef = useRef(null);
+      const isSubmittedRef = useRef(false);
+      const latestStateRef = useRef({ userAnswers: {}, tabSwitches: 0, examQuestions: [], selectedQuiz: null, studentName: '', studentClass: '' });
+      latestStateRef.current = { userAnswers, tabSwitches, examQuestions, selectedQuiz, studentName, studentClass };
+
+      // Tự động chọn đề nếu URL có ?quiz=ID
+      useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const quizParam = params.get('quiz');
+        if (quizParam && !selectedQuiz && quizzes.length > 0) {
+          const found = quizzes.find((q) => q.id.toLowerCase() === quizParam.toLowerCase());
+          if (found) setSelectedQuiz(found);
+        }
+      }, [quizzes, selectedQuiz]);
+
+      const filteredQuizzes = useMemo(() => {
+        if (!searchCode.trim()) return quizzes;
+        const q = searchCode.trim().toLowerCase();
+        return quizzes.filter(
+          (item) => item.id.toLowerCase().includes(q) || item.title.toLowerCase().includes(q)
+        );
+      }, [quizzes, searchCode]);
+
+      const handleStartExam = (e) => {
+        e.preventDefault();
+        if (!selectedQuiz) return;
+        if (!studentName.trim() || !studentClass.trim()) {
+          showToast('Vui lòng nhập đầy đủ Họ tên và Lớp trước khi bắt đầu!', 'error');
+          return;
+        }
+
+        const preparedQuestions = selectedQuiz.shuffleQuestions
+          ? shuffleArray(selectedQuiz.questions)
+          : [...selectedQuiz.questions];
+
+        setExamQuestions(preparedQuestions);
+        setUserAnswers({});
+        setTimeLeft(selectedQuiz.duration * 60);
+        setTabSwitches(0);
+        setShowTabWarning(false);
+        isSubmittedRef.current = false;
+        startTimeRef.current = Date.now();
+        setStep('taking');
+      };
+
+      const submitExam = async (autoSubmitReason = null) => {
+        const snap = latestStateRef.current;
+        if (isSubmittedRef.current || !snap.selectedQuiz || !store) return;
+        isSubmittedRef.current = true;
+        setIsSubmitting(true);
+
+        let correctCount = 0;
+        snap.examQuestions.forEach((q) => {
+          if (snap.userAnswers[q.id] === q.correctIndex) {
+            correctCount++;
+          }
+        });
+
+        const totalQuestions = snap.examQuestions.length;
+        const score10 = totalQuestions > 0
+          ? Math.round((correctCount / totalQuestions) * 10 * 100) / 100
+          : 0;
+
+        const timeSpentSeconds = Math.min(
+          snap.selectedQuiz.duration * 60,
+          Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000))
+        );
+
+        const resultPayload = {
+          quizId: snap.selectedQuiz.id,
+          quizTitle: snap.selectedQuiz.title,
+          studentName: snap.studentName.trim(),
+          studentClass: snap.studentClass.trim().toUpperCase(),
+          score: score10,
+          correctCount,
+          totalQuestions,
+          timeSpentSeconds,
+          tabSwitches: snap.tabSwitches,
+          submittedAtMs: Date.now()
+        };
+
+        try {
+          await store.addSubmission(resultPayload);
+          setFinalResult(resultPayload);
+          setStep('review');
+          if (autoSubmitReason) {
+            showToast(autoSubmitReason, 'info');
+          } else {
+            showToast('Nộp bài thành công! Xem ngay kết quả chi tiết bên dưới.', 'success');
+          }
+        } catch (error) {
+          console.error('Lỗi khi nộp bài:', error);
+          isSubmittedRef.current = false;
+          showToast('Lỗi kết nối khi nộp bài. Vui lòng bấm Nộp bài lại!', 'error');
+        } finally {
+          setIsSubmitting(false);
+        }
+      };
+
+      const submitExamRef = useRef(submitExam);
+      submitExamRef.current = submitExam;
+
+      useEffect(() => {
+        if (step !== 'taking') return;
+        const timer = setInterval(() => {
+          setTimeLeft((prev) => {
+            if (prev <= 1) {
+              clearInterval(timer);
+              submitExamRef.current('Đã hết thời gian làm bài! Hệ thống tự động thu bài.');
+              return 0;
+            }
+            return prev - 1;
+          });
+        }, 1000);
+        return () => clearInterval(timer);
+      }, [step]);
+
+      useEffect(() => {
+        if (step !== 'taking') return;
+        const handleVisibilityChange = () => {
+          if (document.hidden && !isSubmittedRef.current) {
+            setTabSwitches((prev) => prev + 1);
+            setShowTabWarning(true);
+          }
+        };
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }, [step]);
+
+      const optionLabels = ['A', 'B', 'C', 'D'];
+
+      if (step === 'select') {
+        return html`
+          <div className="max-w-4xl mx-auto space-y-6">
+            <div className="bg-gradient-to-r from-indigo-600 via-indigo-700 to-violet-700 rounded-2xl p-6 sm:p-8 text-white shadow-lg">
+              <h2 className="text-2xl sm:text-3xl font-bold mb-2">Phòng Thi Trực Tuyến</h2>
+              <p className="text-indigo-100 text-sm sm:text-base max-w-2xl">
+                Chọn bài kiểm tra giáo viên đã giao bên dưới hoặc nhập mã đề thi để bắt đầu làm bài. Điểm số sẽ được chấm tự động ngay sau khi nộp.
+              </p>
+            </div>
+
+            ${selectedQuiz && html`
+              <div className="bg-white rounded-2xl border-2 border-indigo-500 p-5 sm:p-6 shadow-md animate-fadeIn">
+                <div className="flex items-start justify-between gap-4 pb-4 mb-4 border-b border-slate-100">
+                  <div>
+                    <span className="text-xs font-bold uppercase tracking-wider text-indigo-600">
+                      Bài thi đang chọn
+                    </span>
+                    <h3 className="text-xl font-bold text-slate-900 mt-0.5">${selectedQuiz.title}</h3>
+                    ${selectedQuiz.description && html`
+                      <p className="text-sm text-slate-600 mt-1">${selectedQuiz.description}</p>
+                    `}
+                    <div className="flex flex-wrap items-center gap-4 mt-3 text-xs font-medium text-slate-600">
+                      <span className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-lg">
+                        <${FileText} className="w-4 h-4 text-indigo-600" />
+                        Số lượng: ${selectedQuiz.questions.length} câu hỏi
+                      </span>
+                      <span className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-lg">
+                        <${Clock} className="w-4 h-4 text-amber-600" />
+                        Thời gian: ${selectedQuiz.duration} phút
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    onClick=${() => setSelectedQuiz(null)}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-800 px-3 py-1.5 rounded-lg bg-slate-100 shrink-0"
+                  >
+                    Đổi đề khác
+                  </button>
+                </div>
+
+                <form onSubmit=${handleStartExam} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-1">
+                        Họ và tên học sinh <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value=${studentName}
+                        onChange=${(e) => setStudentName(e.target.value)}
+                        placeholder="Ví dụ: Nguyễn Văn An"
+                        className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-1">
+                        Lớp <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value=${studentClass}
+                        onChange=${(e) => setStudentClass(e.target.value)}
+                        placeholder="Ví dụ: 9A1 hoặc 12C"
+                        className="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800 flex items-start gap-2.5">
+                    <${AlertTriangle} className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Lưu ý chống gian lận:</strong> Trong quá trình làm bài, hệ thống sẽ tự động ghi nhận số lần bạn chuyển sang tab hoặc ứng dụng khác và báo cáo cho giáo viên.
+                    </span>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-8 py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-md shadow-indigo-200 transition-all"
+                  >
+                    <${Play} className="w-5 h-5 fill-current" />
+                    <span>Bắt Đầu Làm Bài Ngay</span>
+                  </button>
+                </form>
+              </div>
+            `}
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <h3 className="text-lg font-bold text-slate-900">Danh Sách Đề Kiểm Tra Hiện Có</h3>
+                <div className="relative w-full sm:w-72">
+                  <${Search} className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                  <input
+                    type="text"
+                    value=${searchCode}
+                    onChange=${(e) => setSearchCode(e.target.value)}
+                    placeholder="Tìm tên bài hoặc dán mã đề..."
+                    className="w-full pl-9 pr-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                </div>
+              </div>
+
+              ${filteredQuizzes.length === 0
+                ? html`
+                    <div className="text-center py-12 text-slate-500 text-sm">
+                      Không tìm thấy bài kiểm tra phù hợp. Hãy kiểm tra lại mã đề hoặc sang tab <strong>Tạo Quiz</strong> để tạo mới!
+                    </div>
+                  `
+                : html`
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      ${filteredQuizzes.map((quiz) => {
+                        const isSelected = selectedQuiz?.id === quiz.id;
+                        return html`
+                          <div
+                            key=${quiz.id}
+                            onClick=${() => setSelectedQuiz(quiz)}
+                            className=${`p-4 rounded-xl border-2 cursor-pointer transition-all flex flex-col justify-between gap-3 ${
+                              isSelected
+                                ? 'border-indigo-600 bg-indigo-50/40'
+                                : 'border-slate-200 hover:border-indigo-300 bg-white'
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-start justify-between gap-2">
+                                <h4 className="font-bold text-slate-900 text-base line-clamp-2">
+                                  ${quiz.title}
+                                </h4>
+                              </div>
+                              ${quiz.description && html`
+                                <p className="text-xs text-slate-500 mt-1 line-clamp-2">${quiz.description}</p>
+                              `}
+                            </div>
+
+                            <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs">
+                              <div className="flex items-center gap-3 text-slate-600 font-medium">
+                                <span className="flex items-center gap-1">
+                                  <${FileText} className="w-3.5 h-3.5 text-indigo-600" />
+                                  ${quiz.questions?.length || 0} câu
+                                </span>
+                                <span className="flex items-center gap-1">
+                                  <${Clock} className="w-3.5 h-3.5 text-amber-600" />
+                                  ${quiz.duration} phút
+                                </span>
+                              </div>
+                              <span className="inline-flex items-center gap-1 font-bold text-indigo-600">
+                                Chọn thi <${ChevronRight} className="w-4 h-4" />
+                              </span>
+                            </div>
+                          </div>
+                        `;
+                      })}
+                    </div>
+                  `}
+            </div>
+          </div>
+        `;
+      }
+
+      if (step === 'taking') {
+        const answeredCount = Object.keys(userAnswers).length;
+        const isLowTime = timeLeft <= 60;
+
+        return html`
+          <div className="max-w-3xl mx-auto space-y-5">
+            ${showTabWarning && html`
+              <div className="bg-red-50 border-2 border-red-400 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm">
+                <div className="flex items-center gap-3">
+                  <${AlertTriangle} className="w-6 h-6 text-red-600 shrink-0" />
+                  <div className="text-sm">
+                    <p className="font-bold text-red-800">
+                      Cảnh báo: Bạn vừa rời khỏi màn hình làm bài! (Tổng số lần: ${tabSwitches})
+                    </p>
+                    <p className="text-red-700 text-xs">
+                      Hành động chuyển tab này đã được hệ thống ghi lại vào phiếu điểm gửi giáo viên.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick=${() => setShowTabWarning(false)}
+                  className="px-3 py-1.5 bg-red-600 text-white text-xs font-bold rounded-lg shrink-0"
+                >
+                  Đã hiểu
+                </button>
+              </div>
+            `}
+
+            <div className="sticky top-16 z-20 bg-white/95 backdrop-blur border border-slate-200 rounded-2xl p-3.5 sm:p-4 shadow-md flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-xs text-slate-500 font-medium">
+                  Thí sinh: <strong className="text-slate-800">${studentName}</strong> (${studentClass.toUpperCase()})
+                </p>
+                <p className="text-xs text-indigo-600 font-semibold mt-0.5">
+                  Đã làm: ${answeredCount}/${examQuestions.length} câu
+                  ${tabSwitches > 0 && html`
+                    <span className="ml-2 text-red-600">• Rời tab: ${tabSwitches} lần</span>
+                  `}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className=${`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-mono font-bold text-base ${
+                  isLowTime
+                    ? 'bg-red-100 text-red-700 animate-pulse'
+                    : 'bg-slate-100 text-slate-800'
+                }`}>
+                  <${Clock} className="w-4 h-4" />
+                  <span>${formatTime(timeLeft)}</span>
+                </div>
+
+                <button
+                  onClick=${() => submitExam()}
+                  disabled=${isSubmitting}
+                  className="px-4 sm:px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-sm transition-colors disabled:opacity-50"
+                >
+                  ${isSubmitting ? 'Đang nộp...' : 'Nộp Bài'}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              ${examQuestions.map((q, index) => {
+                const chosenOption = userAnswers[q.id];
+                return html`
+                  <div
+                    key=${q.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4"
+                  >
+                    <div className="flex items-start gap-3">
+                      <span className="px-2.5 py-1 bg-indigo-600 text-white text-xs font-bold rounded-lg shrink-0 mt-0.5">
+                        Câu ${index + 1}
+                      </span>
+                      <h3 className="text-base sm:text-lg font-semibold text-slate-900 leading-relaxed">
+                        ${q.text}
+                      </h3>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 pt-1">
+                      ${q.options.map((opt, optIdx) => {
+                        const isSelected = chosenOption === optIdx;
+                        return html`
+                          <button
+                            key=${optIdx}
+                            type="button"
+                            onClick=${() => setUserAnswers({ ...userAnswers, [q.id]: optIdx })}
+                            className=${`w-full text-left p-3.5 rounded-xl border-2 transition-all flex items-center gap-3 ${
+                              isSelected
+                                ? 'border-indigo-600 bg-indigo-50/70 text-indigo-950 font-semibold shadow-sm'
+                                : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <span className=${`w-8 h-8 rounded-lg flex items-center justify-center text-sm font-bold shrink-0 ${
+                              isSelected
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}>
+                              ${optionLabels[optIdx]}
+                            </span>
+                            <span className="text-sm sm:text-base">${opt}</span>
+                          </button>
+                        `;
+                      })}
+                    </div>
+                  </div>
+                `;
+              })}
+            </div>
+
+            <div className="flex justify-center pt-2 pb-8">
+              <button
+                onClick=${() => submitExam()}
+                disabled=${isSubmitting}
+                className="w-full sm:w-auto px-10 py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-base rounded-2xl shadow-lg shadow-emerald-200 transition-all flex items-center justify-center gap-2"
+              >
+                <${CheckCircle2} className="w-5 h-5" />
+                <span>Hoàn Thành & Nộp Bài Thi (${answeredCount}/${examQuestions.length} câu)</span>
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      if (step === 'review' && finalResult) {
+        const isPass = finalResult.score >= 5;
+
+        return html`
+          <div className="max-w-3xl mx-auto space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-md text-center space-y-5">
+              <div className=${`w-16 h-16 mx-auto rounded-2xl flex items-center justify-center ${
+                isPass ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600'
+              }`}>
+                <${Award} className="w-9 h-9" />
+              </div>
+
+              <div>
+                <h2 className="text-2xl font-bold text-slate-900">Kết Quả Bài Làm</h2>
+                <p className="text-sm text-slate-500 mt-1">
+                  Học sinh: <strong>${finalResult.studentName}</strong> • Lớp: <strong>${finalResult.studentClass}</strong>
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 sm:gap-4 max-w-lg mx-auto">
+                <div className="p-3.5 bg-indigo-50 rounded-2xl border border-indigo-100">
+                  <p className="text-xs text-indigo-600 font-semibold">Điểm số</p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-indigo-700 mt-1">
+                    ${finalResult.score}<span className="text-sm font-normal">/10</span>
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-emerald-50 rounded-2xl border border-emerald-100">
+                  <p className="text-xs text-emerald-600 font-semibold">Số câu đúng</p>
+                  <p className="text-2xl sm:text-3xl font-extrabold text-emerald-700 mt-1">
+                    ${finalResult.correctCount}/${finalResult.totalQuestions}
+                  </p>
+                </div>
+
+                <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
+                  <p className="text-xs text-slate-500 font-semibold">Thời gian</p>
+                  <p className="text-xl sm:text-2xl font-extrabold text-slate-800 mt-1.5">
+                    ${formatTime(finalResult.timeSpentSeconds)}
+                  </p>
+                </div>
+              </div>
+
+              ${finalResult.tabSwitches > 0 && html`
+                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+                  <${AlertTriangle} className="w-4 h-4" />
+                  <span>Số lần rời khỏi màn hình thi: ${finalResult.tabSwitches} lần</span>
+                </div>
+              `}
+
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <button
+                  onClick=${() => {
+                    setSelectedQuiz(null);
+                    setStep('select');
+                  }}
+                  className="flex items-center gap-2 px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm rounded-xl transition-colors"
+                >
+                  <${RotateCcw} className="w-4 h-4" />
+                  <span>Làm bài kiểm tra khác</span>
+                </button>
+
+                <button
+                  onClick=${onGoToResults}
+                  className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm rounded-xl shadow-sm transition-colors"
+                >
+                  <${Trophy} className="w-4 h-4" />
+                  <span>Xem Bảng Xếp Hạng Lớp</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                <${Eye} className="w-5 h-5 text-indigo-600" />
+                <span>Xem Lại Chi Tiết Đáp Án</span>
+              </h3>
+
+              ${examQuestions.map((q, index) => {
+                const chosenIdx = userAnswers[q.id];
+                const isCorrect = chosenIdx === q.correctIndex;
+
+                return html`
+                  <div
+                    key=${q.id}
+                    className=${`bg-white rounded-2xl border-2 p-5 space-y-3 ${
+                      isCorrect ? 'border-emerald-200' : 'border-red-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <span className=${`px-2.5 py-1 text-xs font-bold rounded-lg shrink-0 ${
+                          isCorrect ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
+                        }`}>
+                          Câu ${index + 1}
+                        </span>
+                        <p className="font-semibold text-slate-900 text-sm sm:text-base">${q.text}</p>
+                      </div>
+                      ${isCorrect
+                        ? html`
+                            <span className="flex items-center gap-1 text-xs font-bold text-emerald-600 shrink-0">
+                              <${CheckCircle2} className="w-4 h-4" /> Đúng
+                            </span>
+                          `
+                        : html`
+                            <span className="flex items-center gap-1 text-xs font-bold text-red-600 shrink-0">
+                              <${XCircle} className="w-4 h-4" /> Sai
+                            </span>
+                          `}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                      ${q.options.map((opt, optIdx) => {
+                        const isThisCorrect = optIdx === q.correctIndex;
+                        const isThisChosen = optIdx === chosenIdx;
+
+                        let styleClass = 'bg-slate-50 border-slate-200 text-slate-600';
+                        if (isThisCorrect) {
+                          styleClass = 'bg-emerald-50 border-emerald-500 text-emerald-900 font-semibold';
+                        } else if (isThisChosen && !isThisCorrect) {
+                          styleClass = 'bg-red-50 border-red-400 text-red-900 line-through';
+                        }
+
+                        return html`
+                          <div
+                            key=${optIdx}
+                            className=${`p-3 rounded-xl border text-xs sm:text-sm flex items-center justify-between gap-2 ${styleClass}`}
+                          >
+                            <span>
+                              <strong>${optionLabels[optIdx]}.</strong> ${opt}
+                            </span>
+                            ${isThisCorrect && html`<${CheckCircle2} className="w-4 h-4 text-emerald-600 shrink-0" />`}
+                            ${isThisChosen && !isThisCorrect && html`<${XCircle} className="w-4 h-4 text-red-500 shrink-0" />`}
+                          </div>
+                        `;
+                      })}
+                    </div>
+                    ${chosenIdx === undefined && html`
+                      <p className="text-xs text-amber-600 font-medium">
+                        * Bạn chưa chọn đáp án cho câu hỏi này.
+                      </p>
+                    `}
+                  </div>
+                `;
+              })}
+            </div>
+          </div>
+        `;
+      }
+
+      return null;
+    }
+
+    // =====================================================================
+    // PHÂN HỆ 3: BẢNG ĐIỂM & XẾP HẠNG CHO GIÁO VIÊN
+    // =====================================================================
+    function ResultsDashboard({ quizzes, submissions }) {
+      const [selectedQuizFilter, setSelectedQuizFilter] = useState('all');
+
+      const filteredSubmissions = useMemo(() => {
+        let list = [...submissions];
+        if (selectedQuizFilter !== 'all') {
+          list = list.filter((s) => s.quizId === selectedQuizFilter);
+        }
+        list.sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          return (a.timeSpentSeconds || 9999) - (b.timeSpentSeconds || 9999);
+        });
+        return list;
+      }, [submissions, selectedQuizFilter]);
+
+      const stats = useMemo(() => {
+        if (filteredSubmissions.length === 0) {
+          return { total: 0, avgScore: 0, highestScore: 0, flaggedCount: 0 };
+        }
+        const total = filteredSubmissions.length;
+        const sum = filteredSubmissions.reduce((acc, cur) => acc + (cur.score || 0), 0);
+        const avgScore = Math.round((sum / total) * 100) / 100;
+        const highestScore = Math.max(...filteredSubmissions.map((s) => s.score || 0));
+        const flaggedCount = filteredSubmissions.filter((s) => (s.tabSwitches || 0) > 0).length;
+        return { total, avgScore, highestScore, flaggedCount };
+      }, [filteredSubmissions]);
+
+      return html`
+        <div className="space-y-6">
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+                <${Trophy} className="w-6 h-6 text-amber-500" />
+                <span>Bảng Điểm & Thống Kê Học Sinh</span>
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                Theo dõi kết quả, thời gian hoàn thành và cảnh báo chuyển tab của học sinh
+              </p>
+            </div>
+
+            <div className="w-full sm:w-72">
+              <label className="block text-[11px] font-bold uppercase text-slate-400 mb-1">
+                Lọc theo bài kiểm tra
+              </label>
+              <select
+                value=${selectedQuizFilter}
+                onChange=${(e) => setSelectedQuizFilter(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none"
+              >
+                <option value="all">Tất cả bài kiểm tra (${submissions.length})</option>
+                ${quizzes.map((q) => html`
+                  <option key=${q.id} value=${q.id}>
+                    ${q.title}
+                  </option>
+                `)}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 mb-2">
+                <span className="text-xs font-semibold">Lượt nộp bài</span>
+                <${Users} className="w-4 h-4 text-indigo-600" />
+              </div>
+              <p className="text-2xl font-extrabold text-slate-900">${stats.total}</p>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 mb-2">
+                <span className="text-xs font-semibold">Điểm trung bình</span>
+                <${Award} className="w-4 h-4 text-emerald-600" />
+              </div>
+              <p className="text-2xl font-extrabold text-emerald-600">${stats.avgScore}</p>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 mb-2">
+                <span className="text-xs font-semibold">Điểm cao nhất</span>
+                <${Trophy} className="w-4 h-4 text-amber-500" />
+              </div>
+              <p className="text-2xl font-extrabold text-amber-600">${stats.highestScore}</p>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 mb-2">
+                <span className="text-xs font-semibold">Có chuyển tab</span>
+                <${AlertTriangle} className="w-4 h-4 text-red-500" />
+              </div>
+              <p className="text-2xl font-extrabold text-red-600">${stats.flaggedCount}</p>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            ${filteredSubmissions.length === 0
+              ? html`
+                  <div className="text-center py-16 px-4 text-slate-500">
+                    <${Trophy} className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+                    <p className="font-semibold text-slate-700">Chưa có dữ liệu nộp bài nào</p>
+                    <p className="text-xs mt-1">
+                      Hãy chuyển sang mục <strong>Làm bài thi</strong> để làm thử hoặc gửi mã đề cho học sinh!
+                    </p>
+                  </div>
+                `
+              : html`
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase">
+                          <th className="py-3.5 px-4">Hạng</th>
+                          <th className="py-3.5 px-4">Học sinh</th>
+                          <th className="py-3.5 px-4">Lớp</th>
+                          <th className="py-3.5 px-4">Bài kiểm tra</th>
+                          <th className="py-3.5 px-4 text-center">Điểm số</th>
+                          <th className="py-3.5 px-4 text-center">Số câu đúng</th>
+                          <th className="py-3.5 px-4 text-center">Thời gian</th>
+                          <th className="py-3.5 px-4 text-center">Giám sát Tab</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        ${filteredSubmissions.map((sub, idx) => {
+                          const rank = idx + 1;
+                          return html`
+                            <tr key=${sub.id} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="py-3.5 px-4 font-bold">
+                                ${rank === 1
+                                  ? html`<span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-amber-100 text-amber-700 text-xs">#1</span>`
+                                  : rank === 2
+                                  ? html`<span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-slate-200 text-slate-700 text-xs">#2</span>`
+                                  : rank === 3
+                                  ? html`<span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-orange-100 text-orange-700 text-xs">#3</span>`
+                                  : html`<span className="text-slate-500 pl-2">#${rank}</span>`}
+                              </td>
+                              <td className="py-3.5 px-4 font-bold text-slate-900">${sub.studentName}</td>
+                              <td className="py-3.5 px-4">
+                                <span className="px-2.5 py-1 bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold">
+                                  ${sub.studentClass}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4 text-slate-600 max-w-xs truncate">
+                                ${sub.quizTitle}
+                              </td>
+                              <td className="py-3.5 px-4 text-center">
+                                <span className=${`inline-block px-3 py-1 rounded-full font-extrabold text-xs ${
+                                  sub.score >= 8
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : sub.score >= 5
+                                    ? 'bg-indigo-100 text-indigo-700'
+                                    : 'bg-red-100 text-red-700'
+                                }`}>
+                                  ${sub.score} / 10
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4 text-center font-medium text-slate-700">
+                                ${sub.correctCount}/${sub.totalQuestions}
+                              </td>
+                              <td className="py-3.5 px-4 text-center text-slate-600 font-mono text-xs">
+                                ${formatTime(sub.timeSpentSeconds || 0)}
+                              </td>
+                              <td className="py-3.5 px-4 text-center">
+                                ${sub.tabSwitches > 0
+                                  ? html`
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 text-red-700 text-xs font-bold border border-red-200">
+                                        <${AlertTriangle} className="w-3.5 h-3.5" />
+                                        Rời ${sub.tabSwitches} lần
+                                      </span>
+                                    `
+                                  : html`
+                                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600">
+                                        <${CheckCircle2} className="w-3.5 h-3.5" />
+                                        Nghiêm túc
+                                      </span>
+                                    `}
+                              </td>
+                            </tr>
+                          `;
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                `}
+          </div>
+        </div>
+      `;
+    }
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(html`<${App} />`);
+  </script>
+</body>
+</html>
